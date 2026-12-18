@@ -25,6 +25,40 @@ class ListIntegrationTest extends AbstractIntegrationTest {
     private PasswordEncoder passwordEncoder;
 
     @Test
+    void bulk_move_skips_duplicates_and_preserves_other_items() throws Exception {
+        String source = createList("Source");
+        String target = createList("Target");
+        String duplicate = addCustomForMove(source, "Milk");
+        String eligible = addCustomForMove(source, "Bread");
+        addCustomForMove(target, "Milk");
+
+        mvc.perform(post("/api/lists/" + source + "/items/move")
+                        .header("Authorization", getBearerToken()).contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("destinationListId", target, "itemIds", java.util.List.of(duplicate, eligible)))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.movedItemIds[0]").value(eligible))
+                .andExpect(jsonPath("$.skippedItems[0].id").value(duplicate))
+                .andExpect(jsonPath("$.skippedItems[0].displayName").value("Milk"));
+        mvc.perform(get("/api/lists/" + source + "/items").header("Authorization", getBearerToken()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$", hasSize(1))).andExpect(jsonPath("$[0].id").value(duplicate));
+        mvc.perform(get("/api/lists/" + target + "/items").header("Authorization", getBearerToken()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$", hasSize(2)));
+        mvc.perform(post("/api/lists/" + source + "/items/move")
+                        .header("Authorization", getBearerToken()).contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("destinationListId", target, "itemIds", java.util.List.of(duplicate)))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.movedItemIds", hasSize(0)))
+                .andExpect(jsonPath("$.skippedItems[0].id").value(duplicate));
+    }
+
+    private String addCustomForMove(String listId, String name) throws Exception {
+        ResultActions result = mvc.perform(post("/api/lists/" + listId + "/items")
+                        .header("Authorization", getBearerToken()).contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("customNameHe", name))))
+                .andExpect(status().isOk());
+        return objectMapper.readTree(result.andReturn().getResponse().getContentAsString()).get("id").asText();
+    }
+
+    @Test
     void create_list_and_get_lists() throws Exception {
         ResultActions create = mvc.perform(post("/api/lists")
                         .header("Authorization", getBearerToken())

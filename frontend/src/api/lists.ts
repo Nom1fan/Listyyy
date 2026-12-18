@@ -179,3 +179,14 @@ export async function updateAutoAddRule(
 export async function deleteAutoAddRuleById(listId: string, ruleId: string): Promise<void> {
   return api<void>(`/api/lists/${listId}/auto-add/${ruleId}`, { method: 'DELETE' });
 }
+
+export type MoveListItemsResult = {
+  movedItemIds: string[];
+  skippedItems: { id: string; displayName: string }[];
+};
+
+export async function moveListItems(listId: string, destinationListId: string, itemIds: string[]): Promise<MoveListItemsResult> {
+  return api<MoveListItemsResult>(`/api/lists/${listId}/items/move`, {
+    method: 'POST', body: JSON.stringify({ destinationListId, itemIds }),
+  });
+}

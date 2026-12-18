@@ -188,6 +188,48 @@ public class ListItemService {
     }
 
     @Transactional
+    public MoveListItemsResponse moveItems(UUID sourceId, UUID destinationId, List<UUID> itemIds, User user) {
+        if (destinationId == null || sourceId.equals(destinationId) || itemIds == null || itemIds.isEmpty()
+                || itemIds.stream().anyMatch(java.util.Objects::isNull)
+                || new java.util.HashSet<>(itemIds).size() != itemIds.size()) {
+            throw new IllegalArgumentException("יש לבחור פריטים ורשימת יעד אחרת");
+        }
+        GroceryList source = listAccessService.getListOrThrow(sourceId, user);
+        GroceryList destination = listAccessService.getListOrThrow(destinationId, user);
+        if (!source.getWorkspace().getId().equals(destination.getWorkspace().getId())) {
+            throw new IllegalArgumentException("אפשר להעביר פריטים רק בין רשימות באותו מרחב");
+        }
+        List<ListItem> selected = itemIds.stream().map(id -> getItemOrThrow(sourceId, id, user)).toList();
+        List<ListItem> destinationItems = listItemRepository.findByListIdWithProductAndCategory(destinationId);
+        List<ListItem> moving = new java.util.ArrayList<>();
+        List<MoveListItemsResponse.SkippedItem> skipped = new java.util.ArrayList<>();
+        for (ListItem item : selected) {
+            boolean duplicate = java.util.stream.Stream.concat(destinationItems.stream(), moving.stream()).anyMatch(existing ->
+                    item.getProduct() != null ? existing.getProduct() != null && item.getProduct().getId().equals(existing.getProduct().getId())
+                    : existing.getProduct() == null && java.util.Objects.equals(item.getCustomNameHe(), existing.getCustomNameHe()));
+            if (duplicate) skipped.add(new MoveListItemsResponse.SkippedItem(item.getId(), item.getDisplayName()));
+            else moving.add(item);
+        }
+        int order = destinationItems.stream().mapToInt(ListItem::getSortOrder).max().orElse(-1) + 1;
+        for (ListItem item : moving) {
+            item.getDisplayName(); // Initialize product name before the transaction closes.
+            item.setList(destination);
+            item.setSortOrder(order++);
+            listItemRepository.save(item);
+        }
+        org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+            new org.springframework.transaction.support.TransactionSynchronization() {
+                @Override public void afterCommit() {
+                    for (ListItem item : moving) {
+                        listEventPublisher.publishItemRemoved(sourceId, item.getId(), item.getDisplayName(), item.getQuantity() + " " + item.getUnit(), user);
+                        listEventPublisher.publishItemAdded(destinationId, item, user);
+                    }
+                }
+            });
+        return new MoveListItemsResponse(moving.stream().map(ListItem::getId).toList(), skipped);
+    }
+
+    @Transactional
     public void reorderItems(UUID listId, User user, List<UUID> itemIds) {
         listAccessService.getListOrThrow(listId, user);
         for (int i = 0; i < itemIds.size(); i++) {

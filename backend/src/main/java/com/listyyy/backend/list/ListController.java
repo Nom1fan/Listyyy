@@ -133,6 +133,13 @@ public class ListController {
         return ResponseEntity.noContent().build();
     }
 
+    @PostMapping("/{listId}/items/move")
+    public ResponseEntity<MoveListItemsResponse> moveItems(@PathVariable UUID listId, @AuthenticationPrincipal User user,
+                                          @RequestBody MoveListItemsRequest req) {
+        if (user == null) return ResponseEntity.status(401).build();
+        return ResponseEntity.ok(listItemService.moveItems(listId, req.getDestinationListId(), req.getItemIds(), user));
+    }
+
     @PutMapping("/{listId}/items/reorder")
     public ResponseEntity<Void> reorderItems(
             @PathVariable UUID listId,

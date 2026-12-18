@@ -188,7 +188,7 @@ describe('PhoneLogin', () => {
           json: () => Promise.resolve({ token: 't', userId: 1, displayName: 'Moshe' }),
         })
 
-      render(<Wrapper><PhoneLogin /></Wrapper>)
+      const { unmount } = render(<Wrapper><PhoneLogin /></Wrapper>)
       await fillPhoneForm(user)
       await user.click(screen.getByRole('button', { name: 'שלח קוד' }))
 
@@ -199,6 +199,12 @@ describe('PhoneLogin', () => {
       await waitFor(() => {
         const otpInput = screen.getByLabelText('קוד אימות') as HTMLInputElement
         expect(otpInput.value).toBe('123456')
+      })
+      // Stop the listener from scheduling another code while verification completes.
+      unmount()
+      // Wait for delayed auto-verification before the next test replaces fetch.
+      await waitFor(() => {
+        expect(globalThis.fetch).toHaveBeenCalledTimes(2)
       })
     })
 

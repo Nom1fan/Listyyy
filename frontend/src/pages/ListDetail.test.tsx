@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, waitFor, fireEvent, act } from '@testing-library/react'
+import { render, screen, waitFor, fireEvent, act, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { useAuthStore } from '../store/authStore'
@@ -130,6 +130,98 @@ describe('ListDetail', () => {
       return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([]) })
     })
   }
+
+  it('moves selected items to another list in the same workspace', async () => {
+    const fetchMock = globalThis.fetch as ReturnType<typeof vi.fn>
+    fetchMock.mockImplementation((url: string) => {
+      if (url.includes('/items/move')) return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ movedItemIds: ['item1', 'item2'], skippedItems: [] }) })
+      if (url.includes('/api/lists/list1/items')) return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(mockItems) })
+      if (url.includes('/api/lists/list1')) return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(mockList) })
+      if (url.includes('/api/lists?workspaceId=ws1')) return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([mockList, { ...mockList, id: 'list2', name: 'טיול' }]) })
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([]) })
+    })
+    render(<Wrapper><ListDetail /></Wrapper>)
+    await screen.findByText('חלב')
+    fireEvent.click(screen.getByRole('button', { name: '⇄ העברת כמה פריטים' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'בחרו את חלב להעברה' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'בחרו את לחם להעברה' }))
+    fireEvent.click(screen.getByRole('button', { name: 'המשך (2)' }))
+    fireEvent.click(await screen.findByRole('button', { name: /טיול/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'העברה' }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('/api/lists/list1/items/move'), expect.objectContaining({ method: 'POST', body: JSON.stringify({ destinationListId: 'list2', itemIds: ['item1', 'item2'] }) })))
+  })
+
+  it.each([
+    { movedItemIds: ['item2'], skippedItems: [{ id: 'item1', displayName: 'חלב' }], count: 'הועברו 1 מתוך 2 פריטים.' },
+    { movedItemIds: [], skippedItems: [{ id: 'item1', displayName: 'חלב' }, { id: 'item2', displayName: 'לחם' }], count: 'הועברו 0 מתוך 2 פריטים.' },
+  ])('shows which duplicates stayed behind after a move', async (result) => {
+    const fetchMock = globalThis.fetch as ReturnType<typeof vi.fn>
+    fetchMock.mockImplementation((url: string) => {
+      if (url.includes('/items/move')) return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(result) })
+      if (url.includes('/api/lists/list1/items')) return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(mockItems) })
+      if (url.includes('/api/lists/list1')) return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(mockList) })
+      if (url.includes('/api/lists?workspaceId=ws1')) return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([mockList, { ...mockList, id: 'list2', name: 'טיול' }]) })
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([]) })
+    })
+    render(<Wrapper><ListDetail /></Wrapper>)
+    await screen.findByText('חלב')
+    fireEvent.click(screen.getByRole('button', { name: '⇄ העברת כמה פריטים' }))
+    fireEvent.click(screen.getByRole('button', { name: 'בחרו הכל' }))
+    fireEvent.click(screen.getByRole('button', { name: 'המשך (2)' }))
+    fireEvent.click(await screen.findByRole('button', { name: /טיול/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'העברה' }))
+    const resultCount = await screen.findByText(result.count)
+    expect(resultCount).toHaveStyle({ color: result.movedItemIds.length === 0 ? '#b3261e' : '#276b38' })
+    const status = within(screen.getByRole('dialog')).getByRole('status')
+    for (const item of result.skippedItems) expect(status).toHaveTextContent(item.displayName)
+    expect(status).toHaveTextContent('נשארו ברשימה המקורית')
+    fireEvent.click(screen.getByRole('button', { name: 'הבנתי' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('filters bulk items by name and preserves selections across searches', async () => {
+    mockFetch()
+    render(<Wrapper><ListDetail /></Wrapper>)
+    await screen.findByText('חלב')
+    fireEvent.click(screen.getByRole('button', { name: '⇄ העברת כמה פריטים' }))
+    const dialog = screen.getByRole('dialog', { name: 'בחירת פריטים להעברה' })
+    const search = within(dialog).getByRole('searchbox', { name: 'חיפוש פריט לפי שם' })
+    fireEvent.change(search, { target: { value: 'חלב' } })
+    expect(within(dialog).queryByRole('checkbox', { name: 'בחרו את לחם להעברה' })).not.toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'בחרו את כל התוצאות' }))
+    fireEvent.change(search, { target: { value: 'לחם' } })
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: 'בחרו את לחם להעברה' }))
+    expect(within(dialog).getByRole('button', { name: 'המשך (2)' })).toBeEnabled()
+    fireEvent.change(search, { target: { value: 'לא קיים' } })
+    expect(within(dialog).getByText('לא נמצאו פריטים תואמים')).toBeInTheDocument()
+    fireEvent.change(search, { target: { value: '' } })
+    expect(within(dialog).getByRole('checkbox', { name: 'בחרו את חלב להעברה' })).toBeChecked()
+    expect(within(dialog).getByRole('checkbox', { name: 'בחרו את לחם להעברה' })).toBeChecked()
+  })
+
+  it('uses a searchable destination dropdown when the workspace has more than three lists', async () => {
+    const fetchMock = globalThis.fetch as ReturnType<typeof vi.fn>
+    fetchMock.mockImplementation((url: string) => {
+      if (url.includes('/api/lists/list1/items')) return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(mockItems) })
+      if (url.includes('/api/lists/list1')) return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(mockList) })
+      if (url.includes('/api/lists?workspaceId=ws1')) return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([mockList, { ...mockList, id: 'list2', name: 'טיול' }, { ...mockList, id: 'list3', name: 'בית' }, { ...mockList, id: 'list4', name: 'חופשה' }]) })
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([]) })
+    })
+    render(<Wrapper><ListDetail /></Wrapper>)
+    await screen.findByText('חלב')
+    fireEvent.click(screen.getByRole('button', { name: '⇄ העברת כמה פריטים' }))
+    const selection = screen.getByRole('dialog', { name: 'בחירת פריטים להעברה' })
+    expect(within(selection).getAllByRole('checkbox')).toHaveLength(2)
+    fireEvent.click(within(selection).getByRole('checkbox', { name: 'בחרו את חלב להעברה' }))
+    fireEvent.click(within(selection).getByRole('button', { name: 'המשך (1)' }))
+    const dropdown = await screen.findByRole('button', { name: 'בחירת רשימת יעד' })
+    fireEvent.click(dropdown)
+    fireEvent.change(screen.getByRole('searchbox', { name: 'חיפוש רשימה לפי שם' }), { target: { value: 'חופש' } })
+    expect(screen.queryByRole('button', { name: 'טיול' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'חופשה' }))
+    expect(dropdown).toHaveTextContent('חופשה')
+    expect(screen.getByRole('button', { name: 'העברה' })).toBeEnabled()
+  })
 
   it('renders view mode toggle when items exist', async () => {
     mockFetch()

@@ -19,6 +19,8 @@ import {
 import { CSS } from '@dnd-kit/utilities';
 import {
   getList,
+  getLists,
+  moveListItems,
   getListItems,
   addListItem,
   updateListItem,
@@ -250,6 +252,15 @@ export function ListDetail() {
   if (!listId) {
     return <Navigate to="/lists" replace />;
   }
+  const [selectingMove, setSelectingMove] = useState(false);
+  const [selectedMove, setSelectedMove] = useState<Set<string>>(new Set());
+  const [moveItemSearch, setMoveItemSearch] = useState('');
+  const [moveIds, setMoveIds] = useState<string[] | null>(null);
+  const [destinationId, setDestinationId] = useState('');
+  const [destinationSearch, setDestinationSearch] = useState('');
+  const [destinationDropdownOpen, setDestinationDropdownOpen] = useState(false);
+  const [moveError, setMoveError] = useState('');
+  const [moveResult, setMoveResult] = useState<{ movedItemIds: string[]; skippedItems: { id: string; displayName: string }[] } | null>(null);
   const [notification, setNotification] = useState<string | null>(null);
   const [notificationIsError, setNotificationIsError] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -266,6 +277,18 @@ export function ListDetail() {
   const [attachCategoriesDraft, setAttachCategoriesDraft] = useState<string[]>([]);
   const [productBankSheetOpen, setProductBankSheetOpen] = useState(false);
   const [plaintextDialogOpen, setPlaintextDialogOpen] = useState(false);
+  const moveDialogRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!moveIds && !selectingMove) return;
+    const previous = document.activeElement as HTMLElement | null;
+    moveDialogRef.current?.focus();
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape' && !moveMutationPendingRef.current) { setMoveIds(null); setSelectingMove(false); }
+    }
+    document.addEventListener('keydown', onKeyDown);
+    return () => { document.removeEventListener('keydown', onKeyDown); previous?.focus(); };
+  }, [moveIds, selectingMove]);
+  const moveMutationPendingRef = useRef(false);
   const itemRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const categoryRefs = useRef<Record<string, HTMLElement | null>>({});
 
@@ -273,6 +296,11 @@ export function ListDetail() {
     queryKey: ['list', listId],
     queryFn: () => getList(listId),
     enabled: !!listId,
+  });
+
+  const { data: destinations = [], isLoading: loadingDestinations, isError: destinationsError } = useQuery({
+    queryKey: ['lists', list?.workspaceId], queryFn: () => getLists(list!.workspaceId),
+    enabled: !!list?.workspaceId && moveIds !== null,
   });
 
   const { data: items = [], isLoading } = useQuery({
@@ -300,6 +328,9 @@ export function ListDetail() {
   });
   const autoAddRules = Array.isArray(autoAddRulesData) ? autoAddRulesData : [];
 
+  const moveSearchActive = moveItemSearch.trim().length > 0;
+  const moveVisibleItems = items.filter(item => item.displayName.toLocaleLowerCase().includes(moveItemSearch.trim().toLocaleLowerCase()));
+  const allVisibleMoveSelected = moveVisibleItems.length > 0 && moveVisibleItems.every(item => selectedMove.has(item.id));
   const filteredProducts = getFilteredProducts(allProducts, list);
   const hasCrossedOff = items.some(i => i.crossedOff);
 
@@ -424,6 +455,28 @@ export function ListDetail() {
       showNotification(err.message || 'שגיאה בעדכון הפריט', true);
     },
   });
+
+  const moveMutation = useMutation({
+    mutationFn: ({ destination, ids }: { destination: string; ids: string[] }) => moveListItems(listId, destination, ids),
+    onSuccess: (result, { destination }) => {
+      for (const key of [['listItems', listId], ['listItems', destination], ['list', listId], ['list', destination], ['lists']]) void queryClient.invalidateQueries({ queryKey: key });
+      if (result.skippedItems.length) {
+        setSelectedMove(new Set(result.skippedItems.map(item => item.id)));
+        setMoveResult(result);
+      } else {
+        setMoveIds(null); setSelectedMove(new Set()); setSelectingMove(false);
+        showNotification(`הועברו ${result.movedItemIds.length} פריטים`);
+      }
+    },
+    onError: (error: Error) => setMoveError(error.message || 'לא ניתן להעביר את הפריטים'),
+  });
+  moveMutationPendingRef.current = moveMutation.isPending;
+  function openMove(ids: string[]) { setMoveResult(null); setMoveError(''); setDestinationId(''); setDestinationSearch(''); setDestinationDropdownOpen(false); setMoveIds(ids); }
+  function moveControl(item: ListItemResponse) {
+    return <button type="button" aria-label={`העברת ${item.displayName} לרשימה אחרת`} title="העברה לרשימה אחרת" onClick={() => openMove([item.id])} style={{ background: 'none', border: 0, padding: 6, color: '#666', cursor: 'pointer', display: 'inline-flex', flexShrink: 0 }}>
+      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 7h12M11 3l4 4-4 4M21 17H9m4-4-4 4 4 4" /></svg>
+    </button>;
+  }
 
   const removeMutation = useMutation({
     mutationFn: (itemId: string) => removeListItem(listId, itemId),
@@ -812,6 +865,9 @@ export function ListDetail() {
         }
       />
       <main style={{ padding: 16 }}>
+        {items.length > 0 && <div style={{ marginBottom: 14 }}>
+          <button type="button" onClick={() => { setSelectedMove(new Set()); setMoveItemSearch(''); setSelectingMove(true); }} style={{ border: '1px solid #ddd', borderRadius: 9, background: 'white', padding: '9px 14px', cursor: 'pointer' }}>⇄ העברת כמה פריטים</button>
+        </div>}
         {notification && (
           <div
             onClick={() => setNotification(null)}
@@ -1204,6 +1260,7 @@ export function ListDetail() {
                         </div>
                       )}
                       </div>
+                      {moveControl(item)}
                       <AutoAddBadge rule={findRuleForItem(autoAddRules, item)} />
                       <button
                         type="button"
@@ -1280,6 +1337,7 @@ export function ListDetail() {
                           {item.note}
                         </span>
                       )}
+                      {moveControl(item)}
                       <AutoAddBadge rule={findRuleForItem(autoAddRules, item)} size={14} />
                       <button
                         type="button"
@@ -1337,7 +1395,8 @@ export function ListDetail() {
                           aria-label={item.crossedOff ? 'בטל סימון' : 'סימן'}
                         />
                         <span {...handleProps} style={{ cursor: 'grab', touchAction: 'none', color: '#bbb', fontSize: 16, lineHeight: 1 }} aria-label="גרור לשינוי סדר">⠿</span>
-                        <AutoAddBadge rule={findRuleForItem(autoAddRules, item)} size={14} />
+                        {moveControl(item)}
+                      <AutoAddBadge rule={findRuleForItem(autoAddRules, item)} size={14} />
                         <button
                           type="button"
                           onClick={() => navigate(`/lists/${listId}/items/${item.id}/edit`)}
@@ -1527,6 +1586,7 @@ export function ListDetail() {
                         </div>
                       )}
                       </div>
+                      {moveControl(item)}
                       <AutoAddBadge rule={findRuleForItem(autoAddRules, item)} />
                       <button
                         type="button"
@@ -1603,6 +1663,7 @@ export function ListDetail() {
                           {item.note}
                         </span>
                       )}
+                      {moveControl(item)}
                       <AutoAddBadge rule={findRuleForItem(autoAddRules, item)} size={14} />
                       <button
                         type="button"
@@ -1660,7 +1721,8 @@ export function ListDetail() {
                           aria-label="בטל סימון"
                         />
                         <span {...handleProps} style={{ cursor: 'grab', touchAction: 'none', color: '#bbb', fontSize: 16, lineHeight: 1 }} aria-label="גרור לשינוי סדר">⠿</span>
-                        <AutoAddBadge rule={findRuleForItem(autoAddRules, item)} size={14} />
+                        {moveControl(item)}
+                      <AutoAddBadge rule={findRuleForItem(autoAddRules, item)} size={14} />
                         <button
                           type="button"
                           onClick={() => navigate(`/lists/${listId}/items/${item.id}/edit`)}
@@ -2020,6 +2082,74 @@ export function ListDetail() {
           </div>
         )}
 
+        {selectingMove && !moveIds && <div role="dialog" aria-modal="true" aria-labelledby="select-move-title" onClick={() => setSelectingMove(false)} style={{ position: 'fixed', inset: 0, zIndex: 1600, background: 'rgba(20,30,25,.52)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}>
+          <div ref={moveDialogRef} tabIndex={-1} dir="rtl" onClick={event => event.stopPropagation()} style={{ width: '100%', maxWidth: 420, maxHeight: '85vh', overflowY: 'auto', background: '#fff', borderRadius: 22, padding: 24, boxShadow: '0 20px 60px rgba(0,0,0,.22)' }}>
+            <h2 id="select-move-title" style={{ margin: '0 0 8px', fontSize: 21 }}>בחירת פריטים להעברה</h2>
+            <p style={{ color: '#666', margin: '0 0 16px' }}>בחרו את הפריטים שתרצו להעביר לרשימה אחרת.</p>
+            <input type="search" aria-label="חיפוש פריט לפי שם" placeholder="חיפוש פריט..." value={moveItemSearch} onChange={event => setMoveItemSearch(event.target.value)} style={{ boxSizing: 'border-box', width: '100%', padding: 10, border: '1px solid #ddd', borderRadius: 10, font: 'inherit' }} />
+            <button type="button" disabled={!moveVisibleItems.length} onClick={() => setSelectedMove(previous => {
+              const next = new Set(previous);
+              for (const item of moveVisibleItems) { if (allVisibleMoveSelected) next.delete(item.id); else next.add(item.id); }
+              return next;
+            })} style={{ border: 0, background: 'none', padding: '12px 0', color: 'var(--color-primary)', fontWeight: 600, cursor: 'pointer' }}>{allVisibleMoveSelected ? (moveSearchActive ? 'ביטול בחירת התוצאות' : 'ביטול הבחירה') : (moveSearchActive ? 'בחרו את כל התוצאות' : 'בחרו הכל')}</button>
+            <div style={{ display: 'grid', gap: 8, maxHeight: '45vh', overflowY: 'auto' }}>
+              {moveVisibleItems.length === 0 && <p role="status" style={{ color: '#777', margin: '8px 0' }}>לא נמצאו פריטים תואמים</p>}
+              {moveVisibleItems.map(item => <label key={item.id} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: 12, borderRadius: 12, border: selectedMove.has(item.id) ? '1px solid var(--color-primary)' : '1px solid #e6e6e6', background: selectedMove.has(item.id) ? '#f2f9f3' : '#fff', cursor: 'pointer' }}>
+                <input type="checkbox" aria-label={`בחרו את ${item.displayName} להעברה`} checked={selectedMove.has(item.id)} onChange={() => setSelectedMove(previous => { const next = new Set(previous); if (next.has(item.id)) next.delete(item.id); else next.add(item.id); return next; })} style={{ width: 20, height: 20, accentColor: 'var(--color-primary)', flexShrink: 0 }} />
+                <CategoryIcon iconId={item.iconId ?? item.categoryIconId ?? null} imageUrl={item.itemImageUrl || item.productImageUrl} size={36} />
+                <span style={{ flex: 1 }}>{item.displayName}</span>
+              </label>)}
+            </div>
+            <div style={{ display: 'flex', gap: 8, marginTop: 20 }}>
+              <button type="button" onClick={() => openMove([...selectedMove])} disabled={!selectedMove.size} style={{ flex: 1, padding: 12, border: 0, borderRadius: 10, background: 'var(--color-primary)', color: '#fff', fontWeight: 600, cursor: 'pointer' }}>המשך ({selectedMove.size})</button>
+              <button type="button" onClick={() => setSelectingMove(false)} style={{ padding: '12px 20px', border: 0, borderRadius: 10, cursor: 'pointer' }}>ביטול</button>
+            </div>
+          </div>
+        </div>}
+
+        {moveIds && <div role="dialog" aria-modal="true" aria-labelledby="move-dialog-title" onClick={() => { if (!moveMutation.isPending) setMoveIds(null); }} style={{ position: 'fixed', inset: 0, zIndex: 1600, background: 'rgba(20,30,25,.52)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}>
+          <div ref={moveDialogRef} tabIndex={-1} dir="rtl" onClick={event => event.stopPropagation()} style={{ width: '100%', maxWidth: 420, maxHeight: '85vh', overflowY: 'auto', background: '#fff', borderRadius: 22, padding: 24, boxShadow: '0 20px 60px rgba(0,0,0,.22)' }}>
+            <h2 id="move-dialog-title" style={{ margin: '0 0 8px', fontSize: 21 }}>העברה לרשימה אחרת</h2>
+            {moveResult ? <div role="status">
+              <p style={{ fontWeight: 600, color: moveResult.movedItemIds.length === 0 ? '#b3261e' : '#276b38' }}>הועברו {moveResult.movedItemIds.length} מתוך {moveIds.length} פריטים.</p>
+              <p style={{ color: '#b3261e', display: 'flex', alignItems: 'flex-start', gap: 8, lineHeight: 1.5 }}>
+                <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, marginTop: 2 }}><path d="M12 3 2 21h20L12 3Z" /><path d="M12 9v5m0 3h.01" /></svg>
+                <span>הפריטים הבאים כבר קיימים ברשימת היעד ולכן נשארו ברשימה המקורית:</span>
+              </p>
+              <ul>{moveResult.skippedItems.map(item => <li key={item.id}>{item.displayName}</li>)}</ul>
+              <button type="button" onClick={() => { setMoveIds(null); setSelectingMove(false); setSelectedMove(new Set()); }} style={{ width: '100%', padding: 12, border: 0, borderRadius: 10, background: 'var(--color-primary)', color: '#fff', fontWeight: 600 }}>הבנתי</button>
+            </div> : <>
+            <p style={{ color: '#666', margin: '0 0 18px' }}>בחרו לאן להעביר {moveIds.length === 1 ? 'את הפריט' : `${moveIds.length} פריטים`} באותו מרחב.</p>
+            {loadingDestinations && <p>טוען רשימות...</p>}
+            {destinationsError && <p role="alert">לא הצלחנו לטעון את הרשימות. נסו שוב.</p>}
+            {!loadingDestinations && !destinationsError && destinations.filter(destination => destination.id !== listId).length === 0 && <p>אין רשימות נוספות במרחב הזה.</p>}
+            {destinations.length > 3 ? <div style={{ position: 'relative' }} onKeyDown={event => { if (event.key === 'Escape' && destinationDropdownOpen) { event.stopPropagation(); setDestinationDropdownOpen(false); } }}>
+              <button type="button" aria-label="בחירת רשימת יעד" aria-expanded={destinationDropdownOpen} aria-controls="move-destination-options" onClick={() => { setDestinationDropdownOpen(open => !open); setDestinationSearch(''); }} style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between', textAlign: 'right', padding: 12, borderRadius: 12, border: '1px solid #ddd', background: '#fff', cursor: 'pointer' }}>
+                <span>{destinations.find(destination => destination.id === destinationId)?.name ?? 'בחרו רשימת יעד'}</span><span aria-hidden="true">⌄</span>
+              </button>
+              {destinationDropdownOpen && <div id="move-destination-options" style={{ position: 'absolute', zIndex: 1, top: '100%', right: 0, left: 0, marginTop: 4, border: '1px solid #ddd', borderRadius: 12, background: '#fff', boxShadow: '0 8px 20px rgba(0,0,0,.13)', padding: 8 }}>
+                <input autoFocus type="search" aria-label="חיפוש רשימה לפי שם" placeholder="חיפוש רשימה..." value={destinationSearch} onChange={event => setDestinationSearch(event.target.value)} style={{ boxSizing: 'border-box', width: '100%', padding: 10, border: '1px solid #ddd', borderRadius: 8, font: 'inherit' }} />
+                <div style={{ maxHeight: 200, overflowY: 'auto', marginTop: 6 }}>
+                  {destinations.filter(destination => destination.id !== listId && destination.name.toLocaleLowerCase().includes(destinationSearch.trim().toLocaleLowerCase())).map(destination => <button key={destination.id} type="button" onClick={() => { setDestinationId(destination.id); setMoveError(''); setDestinationDropdownOpen(false); }} style={{ width: '100%', display: 'flex', alignItems: 'center', gap: 10, textAlign: 'right', padding: 10, border: 0, borderRadius: 8, background: destinationId === destination.id ? '#f2f9f3' : '#fff', cursor: 'pointer' }}>
+                    <CategoryIcon iconId={destination.iconId} imageUrl={destination.imageUrl} size={32} /><span style={{ flex: 1 }}>{destination.name}</span>{destinationId === destination.id && <span>✓</span>}
+                  </button>)}
+                  {!destinations.some(destination => destination.id !== listId && destination.name.toLocaleLowerCase().includes(destinationSearch.trim().toLocaleLowerCase())) && <p style={{ color: '#777', margin: 10 }}>לא נמצאו רשימות תואמות</p>}
+                </div>
+              </div>}
+            </div> : <div style={{ display: 'grid', gap: 8 }}>
+              {destinations.filter(destination => destination.id !== listId).map(destination => <button key={destination.id} type="button" onClick={() => { setDestinationId(destination.id); setMoveError(''); }} aria-pressed={destinationId === destination.id} style={{ display: 'flex', alignItems: 'center', gap: 12, textAlign: 'right', padding: 12, borderRadius: 12, border: destinationId === destination.id ? '2px solid var(--color-primary)' : '1px solid #e6e6e6', background: destinationId === destination.id ? '#f2f9f3' : '#fff', cursor: 'pointer' }}>
+                <CategoryIcon iconId={destination.iconId} imageUrl={destination.imageUrl} size={36} /><span style={{ flex: 1, fontWeight: 600 }}>{destination.name}</span><span>{destinationId === destination.id ? '✓' : '›'}</span>
+              </button>)}
+            </div>}
+            {moveIds.some(id => { const item = items.find(candidate => candidate.id === id); return item && findRuleForItem(autoAddRules, item); }) && <p style={{ fontSize: 13, color: '#666' }}>כללי הוספה אוטומטית נשארים ברשימה המקורית.</p>}
+            {moveError && <p role="alert" style={{ color: '#b3261e' }}>{moveError}</p>}
+            <div style={{ display: 'flex', gap: 8, marginTop: 20 }}>
+              <button type="button" disabled={!destinationId || moveMutation.isPending} onClick={() => moveMutation.mutate({ destination: destinationId, ids: moveIds })} style={{ flex: 1, padding: 12, border: 0, borderRadius: 10, background: 'var(--color-primary)', color: '#fff', fontWeight: 600 }}>{moveMutation.isPending ? 'מעביר...' : 'העברה'}</button>
+              <button type="button" disabled={moveMutation.isPending} onClick={() => setMoveIds(null)} style={{ padding: '12px 20px', border: 0, borderRadius: 10 }}>ביטול</button>
+            </div>
+            </>}
+          </div>
+        </div>}
         {plaintextDialogOpen && (
           <PlaintextListDialog
             title="רשימה כטקסט"
